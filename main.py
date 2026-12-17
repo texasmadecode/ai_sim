@@ -3,6 +3,7 @@ import json
 import random
 import time
 import os
+import tempfile
 
 # ================= CONFIGURATION =================
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -100,14 +101,27 @@ def ask_llm(system_prompt, user_content, temperature=0.8, num_ctx=4096):
 
 def load_checkpoint():
     if os.path.exists(CHECKPOINT_FILE):
-        with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except json.JSONDecodeError as exc:
+            print(f"[WARNING] Could not read checkpoint ({exc}); starting a fresh simulation.")
     return {}
 
 
 def save_checkpoint(data):
-    with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    directory = os.path.dirname(os.path.abspath(CHECKPOINT_FILE))
+    fd, temp_path = tempfile.mkstemp(dir=directory, prefix=".sim_checkpoint_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, CHECKPOINT_FILE)
+    except Exception:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+        raise
 
 
 def format_memory_block(state):
@@ -195,75 +209,91 @@ def run_simulation():
                     f"{memory_block}\n\nToday's scene:\n{recent_chat}\n\nAlex's private thought: {alex_thought}\n\n"
                     "Now write what Alex ACTUALLY SAYS AND DOES out loud in 2 sentences:",
                 )
-Use code with caution.
-day_lines.append(f"- Alex (Thought): {alex_thought}")
-day_lines.append(f"- Alex: {alex_speech}")
-recent_chat = "\n".join(day_lines[-6:])
-maya_thought = ask_llm(
-girl_prompt,
-f"{memory_block}\n\nToday's scene:\n{recent_chat}\n\n"
-"Write Maya's PRIVATE INNER THOUGHT in 1-2 sentences (her true feelings, jealousy, pride, or affection, unspoken):",
-)
-maya_speech = ask_llm(
-girl_prompt,
-f"{memory_block}\n\nToday's scene:\n{recent_chat}\n\nMaya's private thought: {maya_thought}\n\n"
-"Now write what Maya ACTUALLY SAYS AND DOES out loud in 2 sentences:",
-)
-day_lines.append(f"- Maya (Thought): {maya_thought}")
-day_lines.append(f"- Maya: {maya_speech}")
-# 3. End-of-Day Memory & Psychological State Update
-day_transcript = "\n".join(day_lines)
-update_raw = ask_llm(
-"You are a relationship psychologist tracking a 4-year college relationship. "
-"Respond ONLY with valid JSON using these exact keys: "
-'{"daily_summary": "1 sentence summary of today", '
-'"is_core_memory": true or false, '
-'"core_memory_note": "If true, 1 sentence milestone worth remembering for years, else empty string", '
-'"affection_delta": integer -5 to +5, '
-'"trust_delta": integer -5 to +5, '
-'"jealousy_delta": integer -5 to +5, '
-'"resentment_delta": integer -5 to +5, '
-'"stress_delta": integer -5 to +5}',
-f"Current Meters: {box['meters']}\n\nToday's Events:\n{day_transcript}",
-temperature=0.2,
-)
-try:
-# Extract JSON safely even if the model wraps it in markdown backticks
-clean_json = update_raw[update_raw.find("{"):update_raw.rfind("}") + 1]
-parsed = json.loads(clean_json)
-except Exception:
-parsed = {
-"daily_summary": f"Spent time together on {date_label}.",
-"is_core_memory": bool(anchor),
-"core_memory_note": anchor or "",
-"affection_delta": 0, "trust_delta": 0, "jealousy_delta": 0, "resentment_delta": 0, "stress_delta": 0,
-}
-# Apply meter updates clamped between 0 and 100
-for k in ["affection", "trust", "jealousy", "resentment", "stress"]:
-delta = int(parsed.get(f"{k}_delta", 0))
-box["meters"][k] = max(0, min(100, box["meters"][k] + delta))
-box["recent_days"].append(f"[{date_label}] {parsed.get('daily_summary', '')}")
-if parsed.get("is_core_memory") and parsed.get("core_memory_note"):
-box["core_memories"].append(f"[{date_label}] {parsed['core_memory_note']}")
-# Append today's full scene directly to the Markdown transcript file
-with open(box["log_file"], "a", encoding="utf-8") as f:
-f.write(day_transcript + "\n")
-f.write(f"> End of Day Meters: {box['meters']}\n\n---\n\n")
-box["completed_days"] = global_day
-save_checkpoint(state_db)
-# Final 4-Year Psychological Evaluation once all 1,120 days finish
-print(f"\nGenerating Final 4-Year Analysis for {box_name}...")
-final_analysis = ask_llm(
-"Write a deep psychological and narrative analysis of this 4-year daily college simulation. "
-"Cover: 1) How their daily habits and memories shaped the relationship, 2) How Alex evolved, "
-"3) How Maya reacted to the graduation breakup given 4 years of history, and 4) Final outcome.",
-f"Final Meters: {box['meters']}\n\nAll Core Memories:\n" + "\n".join(box["core_memories"]),
-temperature=0.4,
-num_ctx=8192,
-)
-with open(box["log_file"], "a", encoding="utf-8") as f:
-f.write(f"# Final 4-Year Evaluation ({box_name})\n\n{final_analysis}\n")
-elapsed_hrs = round((time.time() - start_time) / 3600, 2)
-print(f"\nAll 3,360 days complete! Total session runtime: {elapsed_hrs} hours.")
-if name == "main":
-run_simulation()
+                day_lines.append(f"- Alex (Thought): {alex_thought}")
+                day_lines.append(f"- Alex: {alex_speech}")
+
+                recent_chat = "\n".join(day_lines[-6:])
+                maya_thought = ask_llm(
+                    girl_prompt,
+                    f"{memory_block}\n\nToday's scene:\n{recent_chat}\n\n"
+                    "Write Maya's PRIVATE INNER THOUGHT in 1-2 sentences (her true feelings, jealousy, pride, or affection, unspoken):",
+                )
+                maya_speech = ask_llm(
+                    girl_prompt,
+                    f"{memory_block}\n\nToday's scene:\n{recent_chat}\n\nMaya's private thought: {maya_thought}\n\n"
+                    "Now write what Maya ACTUALLY SAYS AND DOES out loud in 2 sentences:",
+                )
+                day_lines.append(f"- Maya (Thought): {maya_thought}")
+                day_lines.append(f"- Maya: {maya_speech}")
+
+            # 3. End-of-Day Memory & Psychological State Update
+            day_transcript = "\n".join(day_lines)
+            update_raw = ask_llm(
+                "You are a relationship psychologist tracking a 4-year college relationship. "
+                "Respond ONLY with valid JSON using these exact keys: "
+                '{"daily_summary": "1 sentence summary of today", '
+                '"is_core_memory": true or false, '
+                '"core_memory_note": "If true, 1 sentence milestone worth remembering for years, else empty string", '
+                '"affection_delta": integer -5 to +5, '
+                '"trust_delta": integer -5 to +5, '
+                '"jealousy_delta": integer -5 to +5, '
+                '"resentment_delta": integer -5 to +5, '
+                '"stress_delta": integer -5 to +5}',
+                f"Current Meters: {box['meters']}\n\nToday's Events:\n{day_transcript}",
+                temperature=0.2,
+            )
+            try:
+                clean_json = update_raw[update_raw.find("{"):update_raw.rfind("}") + 1]
+                parsed = json.loads(clean_json)
+            except (json.JSONDecodeError, AttributeError):
+                parsed = {
+                    "daily_summary": f"Spent time together on {date_label}.",
+                    "is_core_memory": bool(anchor),
+                    "core_memory_note": anchor or "",
+                    "affection_delta": 0,
+                    "trust_delta": 0,
+                    "jealousy_delta": 0,
+                    "resentment_delta": 0,
+                    "stress_delta": 0,
+                }
+
+            # Apply meter updates clamped between 0 and 100
+            for k in ["affection", "trust", "jealousy", "resentment", "stress"]:
+                try:
+                    delta = int(parsed.get(f"{k}_delta", 0))
+                except (TypeError, ValueError):
+                    delta = 0
+                delta = max(-5, min(5, delta))
+                box["meters"][k] = max(0, min(100, box["meters"][k] + delta))
+
+            box["recent_days"].append(f"[{date_label}] {parsed.get('daily_summary', '')}")
+            if parsed.get("is_core_memory") and parsed.get("core_memory_note"):
+                box["core_memories"].append(f"[{date_label}] {parsed['core_memory_note']}")
+
+            # Append today's full scene directly to the Markdown transcript file
+            with open(box["log_file"], "a", encoding="utf-8") as f:
+                f.write(day_transcript + "\n")
+                f.write(f"> End of Day Meters: {box['meters']}\n\n---\n\n")
+
+            box["completed_days"] = global_day
+            save_checkpoint(state_db)
+
+        # Final 4-Year Psychological Evaluation once all 1,120 days finish
+        print(f"\nGenerating Final 4-Year Analysis for {box_name}...")
+        final_analysis = ask_llm(
+            "Write a deep psychological and narrative analysis of this 4-year daily college simulation. "
+            "Cover: 1) How their daily habits and memories shaped the relationship, 2) How Alex evolved, "
+            "3) How Maya reacted to the graduation breakup given 4 years of history, and 4) Final outcome.",
+            f"Final Meters: {box['meters']}\n\nAll Core Memories:\n" + "\n".join(box["core_memories"]),
+            temperature=0.4,
+            num_ctx=8192,
+        )
+        with open(box["log_file"], "a", encoding="utf-8") as f:
+            f.write(f"# Final 4-Year Evaluation ({box_name})\n\n{final_analysis}\n")
+
+    elapsed_hrs = round((time.time() - start_time) / 3600, 2)
+    print(f"\nAll 3,360 simulation days complete! Total session runtime: {elapsed_hrs} hours.")
+
+
+if __name__ == "__main__":
+    run_simulation()
