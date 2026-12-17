@@ -6,10 +6,11 @@ import os
 import tempfile
 
 # ================= CONFIGURATION =================
-OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "gemma2:9b"  # Change to "llama3.2:3b" for ~20hr run, or keep "gemma2:9b" for ~65-72hr deep run
+DATA_DIR = os.getenv("SIM_DATA_DIR", ".")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
+MODEL = os.getenv("OLLAMA_MODEL", "gemma2:9b")  # Change to "llama3.2:3b" for ~20hr run, or keep "gemma2:9b" for ~65-72hr deep run
 DAYS_PER_SEMESTER = 140  # 20 weeks x 7 days = 140 days/semester (1,120 days per 4-year run)
-CHECKPOINT_FILE = "sim_checkpoint.json"
+CHECKPOINT_FILE = os.path.join(DATA_DIR, "sim_checkpoint.json")
 # =================================================
 
 DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -90,7 +91,7 @@ def ask_llm(system_prompt, user_content, temperature=0.8, num_ctx=4096):
             return res.json()["message"]["content"].strip()
         except requests.exceptions.ConnectionError:
             raise SystemExit(
-                "\n[ERROR] Cannot connect to Ollama at http://localhost:11434.\n"
+                f"\n[ERROR] Cannot connect to Ollama at {OLLAMA_URL}.\n"
                 "Start Ollama first, then run this script again—it will resume from your last saved day."
             )
         except Exception as e:
@@ -103,7 +104,11 @@ def load_checkpoint():
     if os.path.exists(CHECKPOINT_FILE):
         try:
             with open(CHECKPOINT_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if not isinstance(data, dict):
+                print("[WARNING] Checkpoint does not contain a JSON object; starting a fresh simulation.")
+                return {}
+            return data
         except json.JSONDecodeError as exc:
             print(f"[WARNING] Could not read checkpoint ({exc}); starting a fresh simulation.")
     return {}
@@ -136,32 +141,67 @@ def format_memory_block(state):
     )
 
 
+def append_final_evaluation(box, final_analysis):
+    marker = f"# Final 4-Year Evaluation ({box_name_from_log(box['log_file'])})"
+    with open(box["log_file"], "a+", encoding="utf-8") as f:
+        f.seek(0)
+        existing = f.read()
+        if marker not in existing:
+            f.seek(0, os.SEEK_END)
+            f.write(f"\n{marker}\n\n{final_analysis}\n")
+
+
+def box_name_from_log(log_file):
+    return os.path.basename(log_file).removeprefix("transcript_").removesuffix(".md")
+
+
 def run_simulation():
+    os.makedirs(DATA_DIR, exist_ok=True)
     state_db = load_checkpoint()
     start_time = time.time()
+    final_evaluations = {}
 
     for box_name, girl_prompt in ARCHETYPES.items():
-        if box_name not in state_db:
+        if box_name not in state_db or not isinstance(state_db[box_name], dict):
             state_db[box_name] = {
                 "completed_days": 0,
                 "meters": {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25},
                 "core_memories": [],
                 "recent_days": [],
-                "log_file": f"transcript_{box_name}.md",
+                "log_file": os.path.join(DATA_DIR, f"transcript_{box_name}.md"),
             }
             with open(state_db[box_name]["log_file"], "w", encoding="utf-8") as f:
                 f.write(f"# 4-Year Daily College Simulation: {box_name}\n\n")
+        else:
+            box = state_db[box_name]
+            box.setdefault("completed_days", 0)
+            box.setdefault("meters", {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25})
+            box.setdefault("core_memories", [])
+            box.setdefault("recent_days", [])
+            box["log_file"] = os.path.join(DATA_DIR, f"transcript_{box_name}.md")
 
         box = state_db[box_name]
+        box.setdefault("final_evaluation", "")
+        if not isinstance(box["meters"], dict):
+            box["meters"] = {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25}
+        else:
+            defaults = {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25}
+            for meter_name, default in defaults.items():
+                box["meters"].setdefault(meter_name, default)
+        if not isinstance(box["core_memories"], list):
+            box["core_memories"] = []
+        if not isinstance(box["recent_days"], list):
+            box["recent_days"] = []
+        if not isinstance(box["completed_days"], int):
+            box["completed_days"] = 0
         total_days = 4 * 2 * DAYS_PER_SEMESTER  # 1,120 days
 
         if box["completed_days"] >= total_days:
             print(f"[{box_name}] Already completed all {total_days} days. Skipping.")
-            continue
-
-        print(f"\n==========================================")
-        print(f">>> Resuming {box_name} at Day {box['completed_days'] + 1} / {total_days} <<<")
-        print(f"==========================================")
+        else:
+            print(f"\n==========================================")
+            print(f">>> Resuming {box_name} at Day {box['completed_days'] + 1} / {total_days} <<<")
+            print(f"==========================================")
 
         for global_day in range(box["completed_days"] + 1, total_days + 1):
             # Calculate Year, Semester, Day-in-Semester, and Day of Week
@@ -279,20 +319,43 @@ def run_simulation():
             save_checkpoint(state_db)
 
         # Final 4-Year Psychological Evaluation once all 1,120 days finish
-        print(f"\nGenerating Final 4-Year Analysis for {box_name}...")
-        final_analysis = ask_llm(
-            "Write a deep psychological and narrative analysis of this 4-year daily college simulation. "
-            "Cover: 1) How their daily habits and memories shaped the relationship, 2) How Alex evolved, "
-            "3) How Maya reacted to the graduation breakup given 4 years of history, and 4) Final outcome.",
-            f"Final Meters: {box['meters']}\n\nAll Core Memories:\n" + "\n".join(box["core_memories"]),
-            temperature=0.4,
-            num_ctx=8192,
-        )
-        with open(box["log_file"], "a", encoding="utf-8") as f:
-            f.write(f"# Final 4-Year Evaluation ({box_name})\n\n{final_analysis}\n")
+        if box["completed_days"] >= total_days and not box["final_evaluation"]:
+            print(f"\nGenerating Final 4-Year Analysis for {box_name}...")
+            final_analysis = ask_llm(
+                "Write a deep psychological and narrative analysis of this 4-year daily college simulation. "
+                "Cover: 1) How their daily habits and memories shaped the relationship, 2) How Alex evolved, "
+                "3) How Maya reacted to the graduation breakup given 4 years of history, and 4) Final outcome.",
+                f"Final Meters: {box['meters']}\n\nAll Core Memories:\n" + "\n".join(box["core_memories"]),
+                temperature=0.4,
+                num_ctx=8192,
+            )
+            box["final_evaluation"] = final_analysis
+            append_final_evaluation(box, final_analysis)
+            save_checkpoint(state_db)
+        elif box["completed_days"] >= total_days:
+            print(f"[{box_name}] Final 4-Year Analysis already saved.")
+            append_final_evaluation(box, box["final_evaluation"])
+
+        if box["completed_days"] >= total_days:
+            final_evaluations[box_name] = box["final_evaluation"]
 
     elapsed_hrs = round((time.time() - start_time) / 3600, 2)
-    print(f"\nAll 3,360 simulation days complete! Total session runtime: {elapsed_hrs} hours.")
+    summary_path = os.path.join(DATA_DIR, "simulation_summary.md")
+    if len(final_evaluations) == len(ARCHETYPES):
+        with open(summary_path, "w", encoding="utf-8") as f:
+            f.write("# 4-Year Simulation Summary\n\n")
+            for box_name, evaluation in final_evaluations.items():
+                box = state_db[box_name]
+                f.write(f"## {box_name}\n\n")
+                f.write(f"- Final meters: {box['meters']}\n")
+                f.write(f"- Transcript: `{os.path.basename(box['log_file'])}`\n")
+                f.write(f"- Checkpoint: `{os.path.basename(CHECKPOINT_FILE)}`\n\n")
+                f.write(f"{evaluation}\n\n")
+        total_simulation_days = len(ARCHETYPES) * total_days
+        print(f"\nAll {total_simulation_days:,} simulation days complete! Summary written to {summary_path}")
+    else:
+        print(f"\nSimulation incomplete. Checkpoint: {CHECKPOINT_FILE}")
+    print(f"Total session runtime: {elapsed_hrs} hours.")
 
 
 if __name__ == "__main__":
