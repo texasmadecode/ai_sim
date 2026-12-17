@@ -1,0 +1,46 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python
+        run: python -m compileall -q main.py tests
+
+      - name: Run unit and simulation smoke tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build Docker image
+        run: docker build --tag ai-sim:test .
+
+      - name: Validate Docker Compose configuration
+        run: |
+          docker compose config >/dev/null
+          AI_SIM_IMAGE=ai-sim:test docker compose -f docker-compose.prebuilt.yml config >/dev/null
+
+      - name: Smoke-test Docker output
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            ai-sim:test \
+            python -m unittest discover -s tests -v

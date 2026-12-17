@@ -155,6 +155,22 @@ def box_name_from_log(log_file):
     return os.path.basename(log_file).removeprefix("transcript_").removesuffix(".md")
 
 
+def normalize_meters(meters):
+    defaults = {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25}
+    if not isinstance(meters, dict):
+        return defaults.copy()
+
+    normalized = {}
+    for meter_name, default in defaults.items():
+        value = meters.get(meter_name, default)
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            value = default
+        normalized[meter_name] = max(0, min(100, value))
+    return normalized
+
+
 def run_simulation():
     os.makedirs(DATA_DIR, exist_ok=True)
     state_db = load_checkpoint()
@@ -182,12 +198,7 @@ def run_simulation():
 
         box = state_db[box_name]
         box.setdefault("final_evaluation", "")
-        if not isinstance(box["meters"], dict):
-            box["meters"] = {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25}
-        else:
-            defaults = {"affection": 20, "trust": 30, "jealousy": 10, "resentment": 0, "stress": 25}
-            for meter_name, default in defaults.items():
-                box["meters"].setdefault(meter_name, default)
+        box["meters"] = normalize_meters(box["meters"])
         if not isinstance(box["core_memories"], list):
             box["core_memories"] = []
         if not isinstance(box["recent_days"], list):
