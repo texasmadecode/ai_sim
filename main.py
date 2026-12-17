@@ -4,14 +4,19 @@ import random
 import time
 import os
 import tempfile
+import google.auth
+from google.auth.transport.requests import Request as GoogleAuthRequest
 
 # ================= CONFIGURATION =================
 DATA_DIR = os.getenv("SIM_DATA_DIR", ".")
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
-MODEL = os.getenv("OLLAMA_MODEL", "gemma2:9b")  # Change to "llama3.2:3b" for ~20hr run, or keep "gemma2:9b" for ~65-72hr deep run
-DAYS_PER_SEMESTER = 140  # 20 weeks x 7 days = 140 days/semester (1,120 days per 4-year run)
+GCP_PROJECT = os.getenv("GCP_PROJECT", "")
+GCP_REGION = os.getenv("GCP_REGION", "us-west2")
+MODEL = os.getenv("VERTEX_MODEL", "deepseek/deepseek-v3.1-maas")
+DAYS_PER_SEMESTER = int(os.getenv("DAYS_PER_SEMESTER", "140"))
 CHECKPOINT_FILE = os.path.join(DATA_DIR, "sim_checkpoint.json")
 # =================================================
+
+_credentials = None
 
 DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -99,30 +104,60 @@ ANCHOR_EVENTS = {
 }
 
 
+def vertex_endpoint():
+    if GCP_REGION == "global":
+        host = "aiplatform.googleapis.com"
+    else:
+        host = f"{GCP_REGION}-aiplatform.googleapis.com"
+    return (
+        f"https://{host}/v1/projects/{GCP_PROJECT}/locations/{GCP_REGION}"
+        "/endpoints/openapi/chat/completions"
+    )
+
+
+def get_vertex_access_token():
+    global _credentials
+    if _credentials is None:
+        _credentials, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+    if not _credentials.valid:
+        _credentials.refresh(GoogleAuthRequest())
+    return _credentials.token
+
+
 def ask_llm(system_prompt, user_content, temperature=0.8, num_ctx=4096, json_mode=False, timeout=300):
+    if not GCP_PROJECT:
+        raise ValueError("Set GCP_PROJECT to your Google Cloud project ID before starting the simulation.")
+
     payload = {
         "model": MODEL,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        "options": {
-            "temperature": temperature,
-            "num_ctx": num_ctx,
-        },
-        "stream": False,
+        "temperature": temperature,
+        "max_tokens": 4096,
     }
     if json_mode:
-        payload["format"] = "json"
+        payload["response_format"] = {"type": "json_object"}
     for attempt in range(3):
         try:
-            res = requests.post(OLLAMA_URL, json=payload, timeout=timeout)
+            headers = {
+                "Authorization": f"Bearer {get_vertex_access_token()}",
+                "Content-Type": "application/json",
+            }
+            res = requests.post(vertex_endpoint(), json=payload, headers=headers, timeout=timeout)
             res.raise_for_status()
-            return res.json()["message"]["content"].strip()
+            content = res.json()["choices"][0]["message"]["content"].strip()
+            if json_mode:
+                parse_model_json(content)
+            return content
         except requests.exceptions.ConnectionError:
             raise SystemExit(
-                f"\n[ERROR] Cannot connect to Ollama at {OLLAMA_URL}.\n"
-                "Start Ollama first, then run this script again—it will resume from your last saved day."
+                f"\n[ERROR] Cannot connect to Vertex AI at {vertex_endpoint()}.\n"
+                "Check network access and your Vertex AI project/region configuration; "
+                "the simulation will resume from its last saved day."
             )
         except Exception as e:
             if attempt == 2:

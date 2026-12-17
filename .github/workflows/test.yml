@@ -34,8 +34,10 @@ jobs:
 
       - name: Validate Docker Compose configuration
         run: |
-          docker compose config >/dev/null
-          AI_SIM_IMAGE=ai-sim:test docker compose -f docker-compose.prebuilt.yml config >/dev/null
+          GCP_PROJECT=test-project GOOGLE_APPLICATION_CREDENTIALS_FILE=/tmp/adc.json docker compose config >/dev/null
+          AI_SIM_IMAGE=ai-sim:test GCP_PROJECT=test-project \
+            GOOGLE_APPLICATION_CREDENTIALS_FILE=/tmp/adc.json \
+            docker compose -f docker-compose.prebuilt.yml config >/dev/null
 
       - name: Smoke-test Docker output
         run: |

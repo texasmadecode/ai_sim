@@ -136,5 +136,95 @@ class SimulationTests(unittest.TestCase):
         })
 
 
+class VertexClientTests(unittest.TestCase):
+    def setUp(self):
+        self.original_credentials = main._credentials
+        self.original_project = main.GCP_PROJECT
+        self.original_region = main.GCP_REGION
+        self.original_model = main.MODEL
+        main._credentials = None
+        main.GCP_PROJECT = "test-project"
+        main.GCP_REGION = "us-west2"
+        main.MODEL = "deepseek/deepseek-v3.1-maas"
+
+    def tearDown(self):
+        main._credentials = self.original_credentials
+        main.GCP_PROJECT = self.original_project
+        main.GCP_REGION = self.original_region
+        main.MODEL = self.original_model
+
+    def make_response(self, content):
+        response = unittest.mock.Mock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": content}}],
+        }
+        return response
+
+    @patch("main.requests.post")
+    @patch("main.GoogleAuthRequest")
+    @patch("main.google.auth.default")
+    def test_request_uses_vertex_openai_payload_and_refreshes_adc(
+        self,
+        default_credentials,
+        auth_request,
+        post,
+    ):
+        credentials = unittest.mock.Mock(valid=False, token="refreshed-token")
+        default_credentials.return_value = (credentials, None)
+        post.return_value = self.make_response('{"ok": true}')
+
+        result = main.ask_llm("system", "user", temperature=0.4, json_mode=True)
+
+        self.assertEqual(result, '{"ok": true}')
+        default_credentials.assert_called_once_with(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        credentials.refresh.assert_called_once_with(auth_request.return_value)
+        args, kwargs = post.call_args
+        self.assertEqual(
+            args[0],
+            "https://us-west2-aiplatform.googleapis.com/v1/projects/test-project/"
+            "locations/us-west2/endpoints/openapi/chat/completions",
+        )
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer refreshed-token")
+        self.assertEqual(kwargs["json"]["model"], "deepseek/deepseek-v3.1-maas")
+        self.assertEqual(kwargs["json"]["temperature"], 0.4)
+        self.assertEqual(kwargs["json"]["max_tokens"], 4096)
+        self.assertEqual(
+            kwargs["json"]["response_format"],
+            {"type": "json_object"},
+        )
+        self.assertEqual(len(kwargs["json"]["messages"]), 2)
+
+    @patch("main.requests.post")
+    @patch("main.GoogleAuthRequest")
+    @patch("main.google.auth.default")
+    def test_global_vertex_endpoint_and_malformed_json_retry(
+        self,
+        default_credentials,
+        _auth_request,
+        post,
+    ):
+        main.GCP_REGION = "global"
+        credentials = unittest.mock.Mock(valid=True, token="token")
+        default_credentials.return_value = (credentials, None)
+        post.side_effect = [
+            self.make_response("not json"),
+            self.make_response('{"recovered": true}'),
+        ]
+
+        with patch("main.time.sleep"):
+            result = main.ask_llm("system", "user", json_mode=True)
+
+        self.assertEqual(result, '{"recovered": true}')
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(
+            post.call_args.args[0],
+            "https://aiplatform.googleapis.com/v1/projects/test-project/"
+            "locations/global/endpoints/openapi/chat/completions",
+        )
+        credentials.refresh.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
