@@ -58,3 +58,13 @@ The output directory contains:
 - `simulation_summary.md` with the final meters and all three final analyses
 
 These files are available on the host as soon as they are written and remain after the container stops.
+
+## Testing
+
+Run the local test suite with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs the tests on every push and pull request. It also compiles the Python files, builds the Docker image, validates both Compose configurations, and runs the tests inside the built image.
